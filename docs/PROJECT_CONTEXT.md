@@ -1,15 +1,15 @@
 # Contexto del Proyecto — Futmondo Analytics
 
-## Estado Actual (28 agosto 2026) — v2.1.0
+## Estado Actual (2 noviembre 2026) — v2.2.0
 
 ### Resumen
-Aplicación multi-usuario de gestión de ligas Futmondo (fantasy football). Frontend Angular 22 (PWA) + backend FastAPI. Autenticación JWT con HttpOnly cookies. Base de datos Neon PostgreSQL. Deploy en Fly.io. Incluye asistente IA conversacional (Groq/Gemini).
+Aplicación multi-usuario de gestión de ligas Futmondo (fantasy football). Frontend Angular 22 (PWA) + backend FastAPI. Autenticación JWT con HttpOnly cookies. Base de datos Neon PostgreSQL. **Frontend desplegado en Cloudflare Pages (gratis); backend en Fly.io con auto-stop.** Incluye asistente IA conversacional (Groq/Gemini).
 
 ### Repo
 - **GitHub**: https://github.com/Mutinho/futmondo-analytics
 - **Branch**: main
-- **Deploy**: Fly.io (futmondo-app.fly.dev / futmondo-api.fly.dev)
-- **Versión actual**: v2.1.0
+- **Deploy**: Frontend → Cloudflare Pages (`<proyecto>.pages.dev`) · Backend → Fly.io (`futmondo-api.fly.dev`)
+- **Versión actual**: v2.2.0
 
 ---
 
@@ -22,7 +22,8 @@ Aplicación multi-usuario de gestión de ligas Futmondo (fantasy football). Fron
 - **marked** (18.0.11) para renderizado markdown en chat del asistente
 - **PWA** — service worker, manifest, instalable en iPhone/Android
 - **Auth** — access token en memoria, refresh via HttpOnly cookie, interceptor con queuing
-- **Build**: multi-stage Docker (Node 24 → nginx)
+- **Build (local/Docker)**: multi-stage Docker (Node 24 → nginx) — usado en docker-compose local
+- **Build (producción)**: Cloudflare Pages (`ng build --configuration=production`); los estáticos se sirven desde el CDN de Cloudflare, no desde nginx
 - **Routing**: lazy loading + PreloadAllModules + provideAnimationsAsync
 - **Detección responsive**: `injectIsMobile()` shared (BreakpointObserver)
 
@@ -41,16 +42,43 @@ Aplicación multi-usuario de gestión de ligas Futmondo (fantasy football). Fron
 - ThreadedConnectionPool con validación automática (handles idle timeout de Neon)
 - db_type normalizado a "postgresql" siempre
 
-### Deploy
-- **Fly.io** — 3 máquinas (frontend + backend + cron), región París (cdg)
-- **GitHub Actions** — deploy automático en push a main
-- **Cron diario** — GitHub Actions schedule a las 6:30 CET (sync datos) + 7:00 CET (Sofascore local)
-- **HTTPS** automático via Fly.io
-- **Secrets en Fly**: DATABASE_URL, JWT_SECRET, FUTMONDO_EMAIL, FUTMONDO_PASSWORD, GEMINI_API_KEY, GROQ_API_KEY
-- **Deploy manual**: `cd backend && ~/.fly/bin/flyctl deploy && cd ../angular-app && ~/.fly/bin/flyctl deploy`
+### Deploy (arquitectura actual — nov 2026)
+- **Frontend → Cloudflare Pages** (gratis): assets estáticos servidos desde CDN
+  global. Build: `cd angular-app && npm ci && npx ng build --configuration=production`;
+  output `angular-app/dist/angular-app/browser`; `NODE_VERSION=22.22.3`; Root
+  directory `/`. Despliega solo al detectar push a `main` (integración Git).
+- **Proxy /api y /auth → Cloudflare Pages Functions** (gratis, 100k req/día en
+  free tier): `functions/api/[[path]].js` y `functions/auth/[[path]].js`
+  reenvían al backend en Fly (método, headers, body, streaming SSE). Sustituyen
+  al proxy nginx y al `_redirects` (Cloudflare Pages no permite proxy a dominios
+  externos vía `_redirects`). El `_redirects` solo conserva el fallback SPA.
+- **Backend → Fly.io** (`futmondo-api`, región `cdg`/París) con **auto-stop**:
+  `auto_stop_machines="stop"`, `auto_start_machines=true`, `min_machines_running=0`.
+  La máquina se duerme sin tráfico y arranca bajo demanda (cold start ~2–5s). La
+  sesión durable se rehidrata vía `FUTMONDO_CRED_KEY`, sin forzar re-login.
+- **Cron → Fly.io** (`futmondo-cron`, suspendida salvo ejecución): máquina
+  one-shot disparada por GitHub Actions.
+- **GitHub Actions** (`.github/workflows/fly-deploy.yml`): en push a `main`
+  corre `verify` (lint, tests, audits de backend y frontend) → `deploy-backend`
+  (`flyctl deploy`) → `smoke-test` contra `/health`. **Ya NO despliega el
+  frontend a Fly** (lo hace Cloudflare Pages).
+- **Cron diario** — GitHub Actions schedule 6:30 CET (sync) + 7:00 CET (Sofascore).
+- **HTTPS** automático tanto en Cloudflare como en Fly.
+- **Secrets en Fly** (backend): DATABASE_URL, JWT_SECRET, FUTMONDO_EMAIL,
+  FUTMONDO_PASSWORD, FUTMONDO_CRED_KEY, GEMINI_API_KEY, GROQ_API_KEY.
+- **Coste**: ~0€. Antes ~$5/mes por dos máquinas Fly 24/7; la factura la
+  causaban los segundos-core de cómputo (no IPs/volúmenes/ancho de banda). Al
+  mover el frontend a Cloudflare Pages (gratis) y poner el backend en auto-stop,
+  el cómputo solo se paga cuando hay tráfico. `futmondo-app` (frontend en Fly)
+  fue destruida.
+- **Deploy manual del backend**: `cd backend && ~/.fly/bin/flyctl deploy`
 
 ### Seguridad (v2.0)
-- **CORS**: whitelist de orígenes (futmondo-app.fly.dev, futmondo.localhost, localhost:4200) + EXTRA_CORS_ORIGIN env var
+- **CORS**: con el proxy vía Pages Functions las llamadas son same-origin
+  (`<proyecto>.pages.dev`), así que CORS normalmente no se dispara. La whitelist
+  del backend mantiene orígenes para desarrollo (futmondo.localhost,
+  localhost:4200) + `EXTRA_CORS_ORIGIN` env var (p. ej. el dominio `*.pages.dev`
+  si se llamara al API directamente, o la app iOS)
 - **JWT_SECRET**: RuntimeError si no está seteado en producción (detecta FLY_APP_NAME)
 - **SSL**: verificación activa (no se deshabilita globalmente)
 - **Auth interceptor**: encola requests durante refresh con BehaviorSubject

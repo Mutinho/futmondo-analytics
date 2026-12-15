@@ -8,7 +8,8 @@ Aplicación web multi-usuario para gestionar y analizar campeonatos de Futmondo 
 futmondo-analytics/
 ├── angular-app/          # Frontend Angular 22 + Material 22 (PWA)
 ├── backend/              # Backend FastAPI (Python 3.12)
-├── proxy/                # Nginx reverse proxy (local)
+├── functions/            # Cloudflare Pages Functions (proxy /api y /auth → backend)
+├── proxy/                # Nginx reverse proxy (solo local)
 ├── docs/                 # Documentación
 ├── docker-compose.yml    # Orquestación local
 └── .env                  # Variables de entorno (no en git)
@@ -22,7 +23,7 @@ futmondo-analytics/
 | Backend | FastAPI, Python 3.12, PyJWT |
 | Base de datos | Neon PostgreSQL (serverless, Frankfurt) |
 | Integraciones | API Futmondo, API Sofascore (curl_cffi) |
-| Deploy | Fly.io (París), GitHub Actions CI/CD |
+| Deploy | Frontend: Cloudflare Pages (gratis) · Backend/cron: Fly.io (París, auto-stop) · GitHub Actions CI/CD |
 | Auth | JWT (access token en memoria + refresh token en HttpOnly cookie) |
 
 ### Diagrama de producción
@@ -31,17 +32,24 @@ futmondo-analytics/
 iPhone/Browser
      │ HTTPS
      ▼
-futmondo-app.fly.dev (nginx)
-     ├── / → Angular SPA (PWA)
-     ├── /api/* → proxy → futmondo-api.fly.dev
-     └── /auth/* → proxy → futmondo-api.fly.dev
-                              │
-                              ▼
-                         FastAPI (Python)
-                              │
-                              ▼
-                    Neon PostgreSQL (Frankfurt)
+<proyecto>.pages.dev  (Cloudflare Pages — estático, gratis, CDN global)
+     ├── /              → Angular SPA (PWA, assets estáticos)
+     ├── /api/*         → Pages Function (functions/api/[[path]].js)  ─┐
+     └── /auth/*        → Pages Function (functions/auth/[[path]].js) ─┤ proxy
+                                                                        ▼
+                                              futmondo-api.fly.dev  (Fly.io, auto-stop)
+                                                       │  FastAPI (Python)
+                                                       ▼
+                                              Neon PostgreSQL (Frankfurt)
 ```
+
+> **Nota de arquitectura.** El frontend ya **no** se sirve desde Fly/nginx. Se
+> publica en Cloudflare Pages (gratis). Como Pages no permite proxy a dominios
+> externos vía `_redirects`, el reenvío de `/api` y `/auth` al backend se hace
+> con **Pages Functions** (`functions/api/[[path]].js` y
+> `functions/auth/[[path]].js`). El `nginx.prod.conf` solo se mantiene como
+> referencia / uso local. El backend corre en Fly con **auto-stop**: se duerme
+> sin tráfico y arranca bajo demanda, por lo que el coste tiende a 0€.
 
 ## Arrancar en local (Docker)
 
